@@ -1,0 +1,94 @@
+graph TD
+    %% 定义样式
+    classDef agent fill:#e1f5fe,stroke:#01579b,stroke-width:2px,color:black;
+    classDef human fill:#fff9c4,stroke:#fbc02d,stroke-width:2px,color:black,stroke-dasharray: 5 5;
+    classDef data fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:black;
+    classDef process fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px,color:black;
+    classDef decision fill:#ffebee,stroke:#c62828,stroke-width:2px,color:black;
+
+    %% ==================== 输入数据层 ====================
+    subgraph Input_Data [数据准备]
+        direction TB
+        RefDoc(参考标准文档<br>Word/PDF):::data
+        GradSamples(质量梯度样本<br>5条: 70-30分):::data
+        OrigSamples(原始业务样本<br>Excel):::data
+        AugSamples(增强业务样本<br>含人工缺陷):::data
+    end
+
+    %% ==================== 阶段一：冷启动 ====================
+    subgraph Cold_Start [阶段一: 冷启动 (初始规则生成)]
+        direction TB
+        Init_Start((开始)) --> LLM1_Gen
+        
+        RefDoc & GradSamples --> LLM1_Gen
+        
+        LLM1_Gen[LLM1: 规则生成者<br>生成3条候选规则]:::agent
+        LLM1_Gen --> Candidates[3条候选规则]:::data
+        
+        Candidates --> LLM2_Cold
+        GradSamples --> LLM2_Cold
+        
+        LLM2_Cold[LLM2: 评分执行者<br>对梯度样本评分]:::agent
+        LLM2_Cold --> Metrics[计算指标<br>Spearman系数 & 方差]:::process
+        
+        Metrics --> Selection{择优策略<br>Spearman > 0.7?}:::decision
+        Selection -- 是 --> BestCand[最优候选规则]:::data
+        Selection -- 否 --> LLM1_Gen
+        
+        BestCand --> Human_Review_1
+        Human_Review_1{{专家介入: 初始规则评审}}:::human
+        Human_Review_1 --> Rule_V1[初始规则 V1<br>存入 JSON]:::data
+    end
+
+    %% ==================== 阶段二：迭代优化 ====================
+    subgraph Iteration_Loop [阶段二: 迭代优化 (Reflection机制)]
+        direction TB
+        Rule_Current(当前版本规则 V_t):::data
+        Rule_V1 --> Rule_Current
+        
+        %% 循环开始
+        Loop_Start((第 t 轮<br>共10轮)) --> Sample_Select
+        
+        %% 1. 抽样与评分
+        Sample_Select[随机抽样<br>3条原始 + 9条增强]:::process
+        OrigSamples & AugSamples --> Sample_Select
+        Sample_Select --> Eval_Batch[评估批次]:::data
+        
+        Eval_Batch & Rule_Current --> LLM2_Iter
+        LLM2_Iter[LLM2: 评分执行者<br>强制逻辑评分/防幻觉]:::agent
+        LLM2_Iter --> Score_Reports[评分报告 & 分数]:::data
+        
+        %% 并行流程：特征提取
+        subgraph Knowledge_Mining [知识挖掘]
+            Score_Reports --> LLM3_Feat
+            LLM3_Feat[LLM3: 特征提取者<br>提取优秀特征 & 缺陷模式]:::agent
+            LLM3_Feat --> Human_Feat
+            Human_Feat{{专家介入: 特征库审查<br>修改/批准/增删}}:::human
+            Human_Feat --> Feature_Lib[(企业级特征示例库<br>累积更新)]:::data
+        end
+        
+        %% 并行流程：诊断与修复
+        subgraph Diagnosis_Fix [诊断与修复]
+            Score_Reports --> Evaluator[评估器: 异常检测]:::process
+            Evaluator -- "发现异常(增强>原始 OR 低分)" --> Abnormal_List[异常样本列表]:::data
+            
+            Abnormal_List & Rule_Current --> LLM3_Diag
+            LLM3_Diag[LLM3: 规则批评者<br>生成缺陷报告 & 优化方向]:::agent
+            
+            LLM3_Diag --> Human_Diag
+            Human_Diag{{专家介入: 缺陷分析评审<br>给出指导意见}}:::human
+            
+            Human_Diag & Feature_Lib & Rule_Current --> LLM4_Fix
+            LLM4_Fix[LLM4: 规则修复者<br>综合优化规则]:::agent
+        end
+        
+        %% 迭代结束
+        LLM4_Fix --> Rule_Next[新版规则 V_t+1<br>存入 JSON]:::data
+        Rule_Next --> Next_Round{达到10轮?}:::decision
+        Next_Round -- 否 --> Rule_Current
+        Next_Round -- 是 --> Final_End((结束))
+    end
+
+    %% 连接线微调
+    Feature_Lib -.-> |作为上下文| LLM4_Fix
+    Feature_Lib -.-> |下一轮作为上下文| LLM1_Gen
